@@ -42,33 +42,68 @@ def get_prices():
             "change": data[coin_id].get("try_24h_change", 0)
         }
     return result
-
-@st.cache_data(ttl=300)
 def get_signal(symbol):
-    url = "https://api.binance.com/api/v3/klines"
-    response = requests.get(
-        url,
-        params={"symbol": symbol + "USDT", "interval": "1h", "limit": 100},
-        timeout=15
-    )
-    response.raise_for_status()
-    data = response.json()
-    df = pd.DataFrame(data)
-    close = pd.to_numeric(df[4])
-    ema = close.ewm(span=20, adjust=False).mean()
-    delta = close.diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = -delta.clip(upper=0).rolling(14).mean()
-    rs = gain / loss.replace(0, np.nan)
-    rsi = 100 - (100 / (1 + rs))
-    last_rsi = float(rsi.iloc[-1])
-    if close.iloc[-1] > ema.iloc[-1] and 40 < last_rsi < 65:
-        signal = "AL"
-    elif close.iloc[-1] < ema.iloc[-1] or last_rsi > 72:
-        signal = "SAT"
-    else:
-        signal = "BEKLE"
-    return signal, round(last_rsi, 1)
+    try:
+        coin_id = COINS[symbol]
+
+        url = f"https://api.coingecko.com/api/v3/coins/{coin_id}/market_chart"
+
+        params = {
+            "vs_currency": "try",
+            "days": "30",
+            "interval": "daily"
+        }
+
+        response = requests.get(url, params=params, timeout=20)
+        response.raise_for_status()
+
+        data = response.json()
+        prices = [item[1] for item in data["prices"]]
+
+        df = pd.DataFrame(prices, columns=["price"])
+
+        df["EMA20"] = df["price"].ewm(
+            span=20, adjust=False
+        ).mean()
+
+        delta = df["price"].diff()
+
+        gain = delta.clip(lower=0)
+        loss = -delta.clip(upper=0)
+
+        avg_gain = gain.ewm(
+            alpha=1/14, adjust=False
+        ).mean()
+
+        avg_loss = loss.ewm(
+            alpha=1/14, adjust=False
+        ).mean()
+
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        rsi = 100 - (100 / (1 + rs))
+
+        last_price = df["price"].iloc[-1]
+        last_ema = df["EMA20"].iloc[-1]
+        last_rsi = rsi.iloc[-1]
+
+        if pd.isna(last_rsi):
+            return "BEKLE", 0
+
+        if last_rsi < 30 and last_price > last_ema:
+            signal = "AL"
+
+        elif last_rsi > 70:
+            signal = "SAT"
+
+        else:
+            signal = "BEKLE"
+
+        return signal, round(float(last_rsi), 1)
+
+    except Exception as e:
+        print("Sinyal hatası:", e)
+        return "BEKLE", 0
+
 
 def close_position(symbol, price, reason):
     position = st.session_state.positions.pop(symbol)
